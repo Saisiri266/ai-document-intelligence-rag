@@ -1,0 +1,98 @@
+import os
+from langchain_community.document_loaders import TextLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_community.vectorstores import Chroma
+from langchain.chains import create_retrieval_chain
+from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain_core.prompts import ChatPromptTemplate
+
+class DocumentIntelligenceEngine:
+    def __init__(self, db_dir: str = "vector_store"):
+        """Initializes the RAG Pipeline paths and models."""
+        self.db_dir = db_dir
+        # Standard high-performance text-embedding model
+        self.embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+        # Utilizing gpt-4o-mini for quick, cost-effective reasoning
+        self.llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.2)
+        self.vector_store = None
+        self.rag_chain = None
+
+    def process_knowledge_base(self, file_path: str):
+        """Loads a text document, splits it into semantic chunks, and builds the Vector DB."""
+        print(f"🎬 Step 1: Ingesting text content from '{file_path}'...")
+        loader = TextLoader(file_path)
+        docs = loader.load()
+
+        print("✂️ Step 2: Segmenting text into semantic chunks...")
+        text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=100)
+        splits = text_splitter.split_documents(docs)
+
+        print(f"📦 Step 3: Generating vector embeddings & indexing into ChromaDB...")
+        self.vector_store = Chroma.from_documents(
+            documents=splits, 
+            embedding=self.embeddings, 
+            persist_directory=self.db_dir
+        )
+        print("✅ Local vector database successfully built and saved to disk!")
+        self._initialize_rag_chain()
+
+    def _initialize_rag_chain(self):
+        """Sets up the custom system prompt guardrails and links the LLM."""
+        retriever = self.vector_store.as_retriever(search_kwargs={"k": 2})
+
+        # Strict enterprise guardrails to prevent AI hallucinations
+        system_prompt = (
+            "You are an enterprise AI assistant. Use the following retrieved context to answer the question. "
+            "If you do not know the answer based on the context, say exactly: 'Information not found in the document.'\n\n"
+            "Context:\n{context}"
+        )
+        
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", system_prompt),
+            ("human", "{input}"),
+        ])
+        
+        # Build the orchestration workflow
+        question_answer_chain = create_stuff_documents_chain(self.llm, prompt)
+        self.rag_chain = create_retrieval_chain(retriever, question_answer_chain)
+
+    def query(self, question: str) -> str:
+        """Queries the established pipeline and returns context-aware insights."""
+        if not self.rag_chain:
+            return "❌ Error: Please process data first before querying."
+        
+        response = self.rag_chain.invoke({"input": question})
+        return response.get("answer", "No response generated.")
+
+if __name__ == "__main__":
+    DATA_FILE = "knowledge_base.txt"
+    
+    # Check for OpenAI API Credentials
+    if "OPENAI_API_KEY" not in os.environ:
+        print("🛑 Environment Error: Please set your 'OPENAI_API_KEY' variable.")
+    else:
+        # Create a sample text file automatically if it doesn't exist yet
+        if not os.path.exists(DATA_FILE):
+            with open(DATA_FILE, "w") as f:
+                f.write(
+                    "Company remote work policy updates for 2026: "
+                    "Employees are permitted to work remotely on Fridays. "
+                    "Core working hours are 10:00 AM to 4:00 PM. "
+                    "All engineering code deployments must be completed and pushed by 3:00 PM."
+                )
+        
+        # Instantiate and execute the engine
+        engine = DocumentIntelligenceEngine()
+        engine.process_knowledge_base(DATA_FILE)
+        
+        # Interactive User Command Loop
+        print("\n🤖 AI Agent ready. Type 'exit' to quit.")
+        while True:
+            user_query = input("\n¼ Ask something about your data: ")
+            if user_query.lower() == 'exit':
+                print("👋 Exiting pipeline.")
+                break
+            
+            answer = engine.query(user_query)
+            print(f"\n💡 AI Response:\n{answer}")
